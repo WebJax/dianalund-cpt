@@ -36,7 +36,7 @@ jQuery(document).ready(function($) {
         var $post_row = $( '#post-' + $post_id );
 
         // get the data
-        var $betalt = $( '.column-betalt', $post_row ).text();
+        var $betalt = $.trim( $( '.column-betalt', $post_row ).text() );
 
         // populate the data
         $( ':input[name="betalt_set"]', $edit_row ).val( $betalt );

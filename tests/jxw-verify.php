@@ -64,11 +64,13 @@ jxw_assert( isset( $holidays['2026-05-25'] ) && '2. pinsedag' === $holidays['202
 jxw_assert( isset( $holidays['2026-12-25'] ) && isset( $holidays['2026-12-26'] ), 'Juledage' );
 jxw_assert( ! in_array( 'Store bededag', $holidays, true ), 'Store bededag indgår ikke' );
 
-jxw_assert( '1' === jxw_normalize_paid_value( 'Guld' ), 'Guld → paid' );
-jxw_assert( '1' === jxw_normalize_paid_value( 'Sølv' ), 'Sølv → paid' );
-jxw_assert( '' === jxw_normalize_paid_value( 'Intet' ), 'Intet → ikke paid' );
-jxw_assert( '' === jxw_normalize_paid_value( '' ), 'Tom → ikke paid' );
-jxw_assert( '1' === jxw_normalize_paid_value( '1' ), '1 → paid' );
+jxw_assert( 2 === jxw_paid_index_from_value( 'Guld' ), 'Guld → indeks 2' );
+jxw_assert( 1 === jxw_paid_index_from_value( 'Sølv' ), 'Sølv → indeks 1' );
+jxw_assert( 0 === jxw_paid_index_from_value( 'Intet' ), 'Intet → indeks 0' );
+jxw_assert( 0 === jxw_paid_index_from_value( '' ), 'Tom → indeks 0' );
+jxw_assert( 1 === jxw_paid_index_from_value( '1' ), '1 → indeks 1' );
+jxw_assert( 4 === jxw_paid_index_from_value( 'Anden aftale' ), 'Anden aftale → indeks 4' );
+jxw_assert( 0 === jxw_paid_index_from_value( 9 ), 'Indeks uden for listen bliver 0' );
 
 jxw_assert( '4293' === jxw_sanitize_postal( '4293' ), 'Postnr 4 cifre' );
 jxw_assert( '4293' === jxw_sanitize_postal( 'DK-4293' ), 'Postnr udtrækkes' );
@@ -233,7 +235,7 @@ $dry_rows = jxw_migrate_one_post( 20, true );
 jxw_assert( ! isset( $GLOBALS['jxw_test_meta'][20]['jxw_name'] ), 'Tør kørsel skriver ikke' );
 $live_rows = jxw_migrate_one_post( 20, false );
 jxw_assert( 'Shop A' === $GLOBALS['jxw_test_meta'][20]['jxw_name'], 'Live kopiér navn' );
-jxw_assert( '1' === $GLOBALS['jxw_test_meta'][20]['jxw_paid'], 'Platin normaliseres til 1' );
+jxw_assert( 3 === (int) $GLOBALS['jxw_test_meta'][20]['jxw_paid'], 'Platin gemmes som indeks 3' );
 jxw_assert( 'Platin' === $GLOBALS['jxw_test_meta'][20]['butik_payed_payedbutik'], 'Gammel paid-nøgle urørt' );
 jxw_assert( ! empty( $GLOBALS['jxw_test_meta'][20]['jxw_hours'] ), 'Åbningstider kopieret til JSON' );
 jxw_assert( isset( $GLOBALS['jxw_test_meta'][20]['butik_aabentider'] ), 'Gammel HTML urørt' );
@@ -256,7 +258,7 @@ $GLOBALS['jxw_test_meta'][21]       = array(
 );
 jxw_migrate_one_post( 21, false );
 jxw_assert( 'Firma B' === $GLOBALS['jxw_test_meta'][21]['jxw_name'], 'Erhverv navn kopieret' );
-jxw_assert( '1' === $GLOBALS['jxw_test_meta'][21]['jxw_paid'], 'Erhverv Sølv → 1' );
+jxw_assert( 1 === (int) $GLOBALS['jxw_test_meta'][21]['jxw_paid'], 'Erhverv Sølv gemmes som indeks 1' );
 jxw_assert( empty( $GLOBALS['jxw_test_meta'][21]['jxw_hours'] ), 'Erhverv får ikke jxw_hours' );
 
 $GLOBALS['jxw_test_post_types'][22] = 'foreningsside';
@@ -267,6 +269,38 @@ $GLOBALS['jxw_test_meta'][22]       = array(
 jxw_migrate_one_post( 22, false );
 jxw_assert( 'Forening C' === $GLOBALS['jxw_test_meta'][22]['jxw_name'], 'Forening navn kopieret' );
 jxw_assert( empty( $GLOBALS['jxw_test_meta'][22]['jxw_paid'] ), 'Forening uden paid-kilde' );
+
+$GLOBALS['jxw_test_post_types'][40] = 'butiksside';
+$GLOBALS['jxw_test_meta'][40]       = array(
+	'jxw_paid'               => '1',
+	'butik_payed_payedbutik' => 'Platin',
+);
+jxw_assert( '3' === jxw_get_field( 40, 'jxw_paid' ), 'Gammelt flag 1 læses som Platin-indeks' );
+jxw_assert( 'Platin' === jxw_paid_label( 40 ), 'Label følger Platin mens flaget er 1' );
+jxw_migrate_one_post( 40, false );
+jxw_assert( 3 === (int) $GLOBALS['jxw_test_meta'][40]['jxw_paid'], 'Gammelt flag 1 rettes til Platin-indeks' );
+jxw_assert( 'Platin' === $GLOBALS['jxw_test_meta'][40]['butik_payed_payedbutik'], 'Rettelse rører ikke den gamle nøgle' );
+
+$GLOBALS['jxw_test_post_types'][41] = 'butiksside';
+$GLOBALS['jxw_test_meta'][41]       = array(
+	'butik_payed_payedbutik' => 'Intet',
+);
+jxw_migrate_one_post( 41, false );
+jxw_assert( isset( $GLOBALS['jxw_test_meta'][41]['jxw_paid'] ) && 0 === (int) $GLOBALS['jxw_test_meta'][41]['jxw_paid'], 'Intet gemmes som indeks 0' );
+jxw_assert( ! jxw_is_paid( 41 ), 'Indeks 0 er ikke betalende' );
+
+$GLOBALS['jxw_test_meta'][42] = array( 'jxw_paid' => 4 );
+$GLOBALS['jxw_test_post_types'][42] = 'erhvervsside';
+jxw_assert( jxw_is_paid( 42 ), 'Gemt indeks 4 er betalende' );
+jxw_assert( 'Anden aftale' === jxw_paid_label( 42 ), 'Indeks 4 er Anden aftale' );
+
+$cleaned = jxw_sanitize_paid_options( array( ' Intet ', '', 'Lokal', 'Lokal' ) );
+jxw_assert( array( 'Intet', 'Lokal', 'Lokal' ) === $cleaned, 'Tomme abonnementslinjer fjernes' );
+update_option( 'jxw_paid_options', array( 'Intet', 'Basis' ) );
+jxw_assert( 1 === jxw_paid_index_from_value( 'Basis' ), 'Gemt liste bruges ved opslag' );
+jxw_assert( 'Basis' === jxw_paid_options()[1], 'jxw_paid_options returnerer den gemte liste' );
+delete_option( 'jxw_paid_options' );
+jxw_assert( 5 === count( jxw_paid_options() ), 'Manglende liste falder tilbage til standard' );
 
 jxw_assert( 'odd' === jxw_iso_week_parity( '2026-01-01' ), '2026-01-01 er ISO-uge 1 (ulige)' );
 jxw_assert( 'even' === jxw_iso_week_parity( '2026-01-05' ), '2026-01-05 er ISO-uge 2 (lige)' );
