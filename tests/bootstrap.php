@@ -7,9 +7,10 @@ if ( ! defined( 'ABSPATH' ) ) {
 	define( 'ABSPATH', __DIR__ . '/' );
 }
 
-$GLOBALS['jxw_test_meta']      = array();
+$GLOBALS['jxw_test_meta']       = array();
 $GLOBALS['jxw_test_post_types'] = array();
 $GLOBALS['jxw_test_titles']     = array();
+$GLOBALS['jxw_test_options']    = array();
 
 function add_action( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
 	unset( $hook, $callback, $priority, $accepted_args );
@@ -75,6 +76,27 @@ function current_user_can( $cap, $id = 0 ) {
 
 function get_post_type( $post_id ) {
 	return isset( $GLOBALS['jxw_test_post_types'][ $post_id ] ) ? $GLOBALS['jxw_test_post_types'][ $post_id ] : 'butiksside';
+}
+
+function get_option( $option, $default = false ) {
+	if ( array_key_exists( $option, $GLOBALS['jxw_test_options'] ) ) {
+		return $GLOBALS['jxw_test_options'][ $option ];
+	}
+
+	return $default;
+}
+
+function update_option( $option, $value, $autoload = null ) {
+	unset( $autoload );
+	$GLOBALS['jxw_test_options'][ $option ] = $value;
+
+	return true;
+}
+
+function delete_option( $option ) {
+	unset( $GLOBALS['jxw_test_options'][ $option ] );
+
+	return true;
 }
 
 function get_post_meta( $post_id, $key, $single = true ) {

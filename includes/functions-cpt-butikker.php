@@ -147,11 +147,13 @@ function butik_custom_columns($column){
 			echo butik_prefix_wcount();
 			break;
     case "betalt":
-			$abonnement = get_post_meta($post->ID, 'butik_payed_payedbutik', true);
-			if ( '' === (string) $abonnement ) {
-				$abonnement = jxw_is_paid( $post->ID ) ? '1' : '';
+			$index = (int) jxw_get_field( $post->ID, 'jxw_paid' );
+			$label = jxw_paid_label( $post->ID );
+			if ( $index > 0 ) {
+				echo '<b>' . esc_html( $label ) . '</b>';
+			} else {
+				echo esc_html( $label );
 			}
-			echo ("" != $abonnement) ? "<b>".$abonnement."</b>" : "Intet solgt";
       break;
     case "butikskategori":
       echo get_the_term_list($post->ID, 'category', '', ', ','');
@@ -184,13 +186,6 @@ function butikker_quick_edit($column_name, $post_type) {
 
     if ($column_name != 'betalt') return;
 	
-		$sc = [
-			0 => 'Intet',
-			1 => 'Sølv',
-			2 => 'Guld',
-			3 => 'Platin',
-			4 => 'Anden aftale',
-		];
     ?>
     <fieldset class="inline-edit-col-left">
     <div class="inline-edit-col">
@@ -198,8 +193,8 @@ function butikker_quick_edit($column_name, $post_type) {
         <input type="hidden" name="manage_butiksside_noncename" id="manage_butiksside_noncename" value="" />
         <select name='betalt_set' id='betalt_set'>
             <?php
-						foreach ($sc as $value) {
-							echo '<option value="'.$value.'">'.$value.'</option>';
+						foreach ( jxw_paid_options() as $value ) {
+							echo '<option value="' . esc_attr( $value ) . '">' . esc_html( $value ) . '</option>';
 						}
             ?>
         </select>
@@ -235,15 +230,11 @@ function butikker_quick_edit_data($post_id) {
     // OK, we're authenticated: we need to find and save the data
     $post = get_post($post_id);
     if (isset($_POST['betalt_set']) && ($post->post_type != 'revision')) {
-        $widget_set_id = esc_attr($_POST['betalt_set']);
-        if ($widget_set_id) {
-            update_post_meta( $post_id, 'butik_payed_payedbutik', $widget_set_id);
-            update_post_meta( $post_id, 'jxw_paid', jxw_normalize_paid_value( $widget_set_id ) );
-        } else {
-            delete_post_meta( $post_id, 'butik_payed_payedbutik');
-            update_post_meta( $post_id, 'jxw_paid', '' );
-        }     
-    }       
-    return $widget_set_id ?? '';  
+        $raw = wp_unslash( $_POST['betalt_set'] );
+        if ( ! is_array( $raw ) ) {
+            update_post_meta( $post_id, 'jxw_paid', jxw_paid_index_from_value( sanitize_text_field( $raw ) ) );
+        }
+    }
+    return $post_id;
 }
 

@@ -106,6 +106,11 @@ function jxw_migrate_one_post( $post_id, $dry_run ) {
 		$old     = is_scalar( $old_raw ) ? (string) $old_raw : '';
 		$current = get_post_meta( $post_id, $field_key, true );
 
+		if ( 'jxw_paid' === $field_key ) {
+			$rows = array_merge( $rows, jxw_migrate_paid_field( $post_id, $old, $current, $dry_run ) );
+			continue;
+		}
+
 		if ( jxw_field_has_value( $current ) ) {
 			$rows[] = jxw_migrate_row( $post_id, $field_key, $old, (string) $current, 'sprunget over' );
 			continue;
@@ -116,11 +121,7 @@ function jxw_migrate_one_post( $post_id, $dry_run ) {
 		}
 
 		$sanitized = jxw_migrate_sanitize_value( $field_key, $old );
-		if ( 'jxw_paid' === $field_key ) {
-			$sanitized = jxw_normalize_paid_value( $old );
-		}
-
-		if ( '' === $sanitized && 'jxw_paid' !== $field_key ) {
+		if ( '' === $sanitized ) {
 			$rows[] = jxw_migrate_row( $post_id, $field_key, $old, '', 'fejl' );
 			continue;
 		}
@@ -141,6 +142,43 @@ function jxw_migrate_one_post( $post_id, $dry_run ) {
 	}
 
 	return $rows;
+}
+
+/**
+ * Copies a legacy subscription label into jxw_paid as an option index.
+ *
+ * A stored "1" is the previous boolean flag. It is replaced when the legacy
+ * label points at another plan. Any other stored index is left alone.
+ *
+ * @param int    $post_id Post ID.
+ * @param string $old     Legacy label.
+ * @param mixed  $current Stored jxw_paid.
+ * @param bool   $dry_run Skip writes.
+ * @return array<int, array<string, string>>
+ */
+function jxw_migrate_paid_field( $post_id, $old, $current, $dry_run ) {
+	if ( ! jxw_field_has_value( $old ) ) {
+		return array();
+	}
+
+	$desired = jxw_paid_index_from_value( $old );
+	$repair  = jxw_field_has_value( $current ) && '1' === (string) $current && 1 !== $desired;
+
+	if ( jxw_field_has_value( $current ) && ! $repair ) {
+		return array(
+			jxw_migrate_row( $post_id, 'jxw_paid', (string) $old, (string) $current, 'sprunget over' ),
+		);
+	}
+
+	if ( ! $dry_run ) {
+		$GLOBALS['jxw_skip_paid_legacy_sync'] = true;
+		update_post_meta( $post_id, 'jxw_paid', $desired );
+		unset( $GLOBALS['jxw_skip_paid_legacy_sync'] );
+	}
+
+	return array(
+		jxw_migrate_row( $post_id, 'jxw_paid', (string) $old, (string) $desired, 'kopieret' ),
+	);
 }
 
 /**
@@ -398,6 +436,121 @@ function jxw_migrate_handle_admin_post() {
 add_action( 'admin_init', 'jxw_migrate_handle_admin_post' );
 
 /**
+ * Tools-page URL with optional query args.
+ *
+ * @param array<string, string> $args Query args.
+ * @return string
+ */
+function jxw_migrate_tools_url( $args = array() ) {
+	$args = array_merge(
+		array( 'page' => 'jxw-migrate-fields' ),
+		$args
+	);
+
+	return add_query_arg( $args, admin_url( 'tools.php' ) );
+}
+
+/**
+ * Active tools tab.
+ *
+ * @return string migrate|paid
+ */
+function jxw_migrate_current_tab() {
+	$tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : 'migrate';
+
+	return in_array( $tab, array( 'migrate', 'paid' ), true ) ? $tab : 'migrate';
+}
+
+/**
+ * Saves the editable subscription list.
+ *
+ * @return void
+ */
+function jxw_paid_options_handle_admin_post() {
+	if ( ! isset( $_POST['jxw_paid_options_nonce'] ) ) {
+		return;
+	}
+
+	$posted = wp_unslash( $_POST );
+	$nonce  = isset( $posted['jxw_paid_options_nonce'] ) ? $posted['jxw_paid_options_nonce'] : '';
+	if ( ! wp_verify_nonce( $nonce, 'jxw_save_paid_options' ) ) {
+		return;
+	}
+
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_die( esc_html__( 'Du har ikke tilladelse til at ændre abonnementer.', 'dianalund_txtdomain' ) );
+	}
+
+	$raw      = isset( $posted['jxw_paid_options'] ) && is_array( $posted['jxw_paid_options'] ) ? $posted['jxw_paid_options'] : array();
+	$options  = jxw_sanitize_paid_options( $raw );
+	$restored = empty( $options );
+	if ( $restored ) {
+		$options = jxw_paid_default_options();
+	}
+
+	update_option( 'jxw_paid_options', $options );
+
+	wp_safe_redirect(
+		jxw_migrate_tools_url(
+			array(
+				'tab'            => 'paid',
+				'jxw-paid-saved' => $restored ? 'defaults' : '1',
+			)
+		)
+	);
+	exit;
+}
+add_action( 'admin_init', 'jxw_paid_options_handle_admin_post' );
+
+/**
+ * Subscription list editor. Index 0 stays "no subscription".
+ *
+ * @return void
+ */
+function jxw_migrate_render_paid_tab() {
+	$options = jxw_paid_options();
+	$saved   = isset( $_GET['jxw-paid-saved'] ) ? sanitize_key( wp_unslash( $_GET['jxw-paid-saved'] ) ) : '';
+	if ( '1' === $saved ) {
+		echo '<div class="notice notice-success"><p>' . esc_html__( 'Abonnementerne er gemt.', 'dianalund_txtdomain' ) . '</p></div>';
+	} elseif ( 'defaults' === $saved ) {
+		echo '<div class="notice notice-warning"><p>' . esc_html__( 'Listen var tom, så standardabonnementerne blev gemt.', 'dianalund_txtdomain' ) . '</p></div>';
+	}
+	?>
+	<p><?php echo esc_html__( 'jxw_paid gemmer tallet ud for den linje, virksomheden har valgt. Indeks 0 er intet abonnement. Fra indeks 1 tæller virksomheden som betalende.', 'dianalund_txtdomain' ); ?></p>
+	<p><?php echo esc_html__( 'Rækkefølgen er indekset. Hvis du bytter om på linjerne, skifter abonnementet på de virksomheder, der peger på de tal. En tom linje fjernes, og linjerne under den rykker op.', 'dianalund_txtdomain' ); ?></p>
+	<form method="post" action="<?php echo esc_url( jxw_migrate_tools_url( array( 'tab' => 'paid' ) ) ); ?>">
+		<?php wp_nonce_field( 'jxw_save_paid_options', 'jxw_paid_options_nonce' ); ?>
+		<table class="form-table" role="presentation">
+			<tr>
+				<th scope="row"><?php echo esc_html__( 'Muligheder', 'dianalund_txtdomain' ); ?></th>
+				<td>
+					<?php foreach ( $options as $index => $label ) : ?>
+						<p>
+							<label for="jxw_paid_option_<?php echo esc_attr( (string) $index ); ?>">
+								<?php
+								printf(
+									/* translators: %d: index stored in jxw_paid */
+									esc_html__( 'Indeks %d', 'dianalund_txtdomain' ),
+									(int) $index
+								);
+								?>
+							</label><br />
+							<input type="text" class="regular-text" name="jxw_paid_options[]" id="jxw_paid_option_<?php echo esc_attr( (string) $index ); ?>" value="<?php echo esc_attr( $label ); ?>" maxlength="80" />
+						</p>
+					<?php endforeach; ?>
+					<p>
+						<label for="jxw_paid_option_new"><?php echo esc_html__( 'Ny mulighed', 'dianalund_txtdomain' ); ?></label><br />
+						<input type="text" class="regular-text" name="jxw_paid_options[]" id="jxw_paid_option_new" value="" maxlength="80" />
+					</p>
+				</td>
+			</tr>
+		</table>
+		<?php submit_button( __( 'Gem abonnementer', 'dianalund_txtdomain' ) ); ?>
+	</form>
+	<?php
+}
+
+/**
  * Renders the Tools page.
  *
  * @return void
@@ -407,12 +560,24 @@ function jxw_migrate_render_tools_page() {
 		return;
 	}
 
+	$tab    = jxw_migrate_current_tab();
 	$report = get_option( 'jxw_migrate_last_report', array() );
 	$rows   = isset( $report['rows'] ) && is_array( $report['rows'] ) ? $report['rows'] : array();
 	?>
 	<div class="wrap">
 		<h1><?php echo esc_html__( 'JXW feltmigrering', 'dianalund_txtdomain' ); ?></h1>
-		<p><?php echo esc_html__( 'Kopierer gamle meta-nøgler til jxw_* hvis den nye nøgle er tom. Overskriver aldrig. Sletter aldrig gamle nøgler. Standard er tør kørsel.', 'dianalund_txtdomain' ); ?></p>
+		<nav class="nav-tab-wrapper" aria-label="<?php echo esc_attr__( 'JXW værktøjer', 'dianalund_txtdomain' ); ?>">
+			<a href="<?php echo esc_url( jxw_migrate_tools_url() ); ?>" class="nav-tab<?php echo 'migrate' === $tab ? ' nav-tab-active' : ''; ?>"><?php echo esc_html__( 'Migrering', 'dianalund_txtdomain' ); ?></a>
+			<a href="<?php echo esc_url( jxw_migrate_tools_url( array( 'tab' => 'paid' ) ) ); ?>" class="nav-tab<?php echo 'paid' === $tab ? ' nav-tab-active' : ''; ?>"><?php echo esc_html__( 'Abonnementer', 'dianalund_txtdomain' ); ?></a>
+		</nav>
+		<?php if ( 'paid' === $tab ) : ?>
+			<?php jxw_migrate_render_paid_tab(); ?>
+		</div>
+			<?php
+			return;
+		endif;
+		?>
+		<p><?php echo esc_html__( 'Kopierer gamle meta-nøgler til jxw_* hvis den nye nøgle er tom. Overskriver aldrig. Sletter aldrig gamle nøgler. Standard er tør kørsel. jxw_paid gemmes som indeks i abonnementslisten. Et gammelt flag på 1 rettes, når den gamle tekst peger på et andet abonnement.', 'dianalund_txtdomain' ); ?></p>
 
 		<form method="post" action="<?php echo esc_url( admin_url( 'tools.php?page=jxw-migrate-fields' ) ); ?>">
 			<?php wp_nonce_field( 'jxw_migrate_fields', 'jxw_migrate_nonce' ); ?>

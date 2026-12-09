@@ -116,14 +116,14 @@ function jxw_field_definitions() {
 			'description'    => 'Åbningstider som JSON',
 		),
 		'jxw_paid'            => array(
-			'type'           => 'string',
+			'type'           => 'integer',
 			'sanitize'       => 'jxw_sanitize_paid',
 			'legacy_suffix'  => '',
-			'description'    => 'Betalende: 1 eller tom',
+			'description'    => 'Indeks i jxw_paid_options for annonceabonnement',
 		),
 		'jxw_holidays_closed' => array(
 			'type'           => 'string',
-			'sanitize'       => 'jxw_sanitize_paid',
+			'sanitize'       => 'jxw_sanitize_flag',
 			'legacy_suffix'  => '',
 			'description'    => 'Lukket på danske helligdage: 1 eller tom',
 		),
@@ -283,7 +283,7 @@ function jxw_get_field( $post_id, $field ) {
 
 	if ( jxw_field_has_value( $value ) ) {
 		if ( 'jxw_paid' === $key ) {
-			return jxw_normalize_paid_value( $value );
+			return jxw_paid_resolved_index_string( $post_id, $value );
 		}
 
 		return is_string( $value ) ? $value : (string) $value;
@@ -305,7 +305,7 @@ function jxw_get_field( $post_id, $field ) {
 	}
 
 	if ( 'jxw_paid' === $key ) {
-		return jxw_normalize_paid_value( $old );
+		return (string) jxw_paid_index_from_value( $old );
 	}
 
 	if ( ! jxw_field_has_value( $old ) ) {
@@ -316,37 +316,206 @@ function jxw_get_field( $post_id, $field ) {
 }
 
 /**
- * Whether the post is marked as paying.
+ * Whether the post has an ad subscription.
+ *
+ * Index 0 is no subscription. Every later index is a signed plan.
  *
  * @param int $post_id Post ID.
  * @return bool
  */
 function jxw_is_paid( $post_id ) {
-	return '1' === jxw_get_field( (int) $post_id, 'jxw_paid' );
+	return (int) jxw_get_field( (int) $post_id, 'jxw_paid' ) > 0;
 }
 
 /**
- * Normalizes paid values to "1" or empty.
+ * Default subscription labels. Index 0 means no subscription.
  *
- * @param mixed $value Stored value.
+ * @return string[]
+ */
+function jxw_paid_default_options() {
+	return array( 'Intet', 'Sølv', 'Guld', 'Platin', 'Anden aftale' );
+}
+
+/**
+ * Subscription labels edited under Værktøjer → JXW feltmigrering.
+ *
+ * jxw_paid stores the index into this list.
+ *
+ * @return string[]
+ */
+function jxw_paid_options() {
+	$stored  = get_option( 'jxw_paid_options', array() );
+	$options = jxw_sanitize_paid_options( $stored );
+	if ( empty( $options ) ) {
+		return jxw_paid_default_options();
+	}
+
+	return $options;
+}
+
+/**
+ * Keeps non-empty labels and their order. Order is the stored index.
+ *
+ * @param mixed $raw Posted or stored list.
+ * @return string[]
+ */
+function jxw_sanitize_paid_options( $raw ) {
+	if ( ! is_array( $raw ) ) {
+		return array();
+	}
+
+	$options = array();
+	foreach ( $raw as $label ) {
+		if ( ! is_scalar( $label ) ) {
+			continue;
+		}
+		$text = sanitize_text_field( (string) $label );
+		if ( function_exists( 'mb_substr' ) ) {
+			$text = mb_substr( $text, 0, 80 );
+		} else {
+			$text = substr( $text, 0, 80 );
+		}
+		if ( '' === $text ) {
+			continue;
+		}
+		$options[] = $text;
+	}
+
+	return $options;
+}
+
+/**
+ * Maps a label or stored index onto jxw_paid_options.
+ *
+ * @param mixed $value Raw meta, legacy label, or index.
+ * @return int
+ */
+function jxw_paid_index_from_value( $value ) {
+	$options = jxw_paid_options();
+	$last    = count( $options ) - 1;
+	if ( $last < 0 ) {
+		return 0;
+	}
+
+	if ( is_bool( $value ) ) {
+		return $value ? min( 1, $last ) : 0;
+	}
+
+	if ( is_int( $value ) ) {
+		return jxw_paid_clamp_index( $value, $last );
+	}
+
+	if ( ! is_scalar( $value ) ) {
+		return 0;
+	}
+
+	$string = trim( (string) $value );
+	if ( '' === $string ) {
+		return 0;
+	}
+
+	if ( preg_match( '/^-?\d+$/', $string ) ) {
+		return jxw_paid_clamp_index( (int) $string, $last );
+	}
+
+	foreach ( $options as $index => $label ) {
+		if ( 0 === strcasecmp( (string) $label, $string ) ) {
+			return (int) $index;
+		}
+	}
+
+	$falsy = array( 'false', 'no', 'off', 'intet' );
+	if ( in_array( strtolower( $string ), $falsy, true ) ) {
+		return 0;
+	}
+
+	return min( 1, $last );
+}
+
+/**
+ * Keeps an index inside the option list. Unknown indexes are no subscription.
+ *
+ * @param int $index Candidate index.
+ * @param int $last  Last valid index.
+ * @return int
+ */
+function jxw_paid_clamp_index( $index, $last ) {
+	$index = (int) $index;
+	if ( $index < 0 || $index > (int) $last ) {
+		return 0;
+	}
+
+	return $index;
+}
+
+/**
+ * Resolves jxw_paid for display.
+ *
+ * A stored "1" is the old boolean flag. When the legacy label points at
+ * another plan, that plan wins until migration rewrites the index.
+ *
+ * @param int   $post_id Post ID.
+ * @param mixed $stored  Stored jxw_paid.
+ * @return string Index as a string, matching the other field readers.
+ */
+function jxw_paid_resolved_index_string( $post_id, $stored ) {
+	$index = jxw_paid_index_from_value( $stored );
+	if ( '1' === (string) $stored ) {
+		$legacy_index = jxw_paid_legacy_index( $post_id );
+		if ( null !== $legacy_index && 1 !== $legacy_index ) {
+			$index = $legacy_index;
+		}
+	}
+
+	return (string) $index;
+}
+
+/**
+ * Index stored on the CPT-prefixed paid key, when that key has a value.
+ *
+ * @param int $post_id Post ID.
+ * @return int|null Null when the post type has no legacy paid key or it is empty.
+ */
+function jxw_paid_legacy_index( $post_id ) {
+	$post_id   = (int) $post_id;
+	$post_type = get_post_type( $post_id );
+	$legacy    = jxw_legacy_meta_key( is_string( $post_type ) ? $post_type : '', 'jxw_paid' );
+	if ( '' === $legacy ) {
+		return null;
+	}
+
+	$old = get_post_meta( $post_id, $legacy, true );
+	if ( ! jxw_field_has_value( $old ) ) {
+		return null;
+	}
+
+	return jxw_paid_index_from_value( $old );
+}
+
+/**
+ * Label for the post's subscription index.
+ *
+ * @param int $post_id Post ID.
  * @return string
  */
+function jxw_paid_label( $post_id ) {
+	$options = jxw_paid_options();
+	$index   = (int) jxw_get_field( (int) $post_id, 'jxw_paid' );
+	if ( isset( $options[ $index ] ) ) {
+		return $options[ $index ];
+	}
+
+	return isset( $options[0] ) ? $options[0] : '';
+}
+
+/**
+ * Normalizes a paid value to its option index.
+ *
+ * @param mixed $value Stored value.
+ * @return int
+ */
 function jxw_normalize_paid_value( $value ) {
-	if ( is_bool( $value ) ) {
-		return $value ? '1' : '';
-	}
-
-	$string = is_scalar( $value ) ? trim( (string) $value ) : '';
-	if ( '' === $string ) {
-		return '';
-	}
-
-	$falsy = array( '0', 'false', 'no', 'off', 'intet' );
-	if ( in_array( strtolower( $string ), $falsy, true ) ) {
-		return '';
-	}
-
-	return '1';
+	return jxw_paid_index_from_value( $value );
 }
 
 /**
@@ -431,14 +600,42 @@ function jxw_sanitize_url_field( $value ) {
 
 /**
  * @param mixed $value Raw value.
- * @return string
+ * @return int
  */
 function jxw_sanitize_paid( $value ) {
 	if ( is_array( $value ) ) {
+		return 0;
+	}
+
+	return jxw_paid_index_from_value( $value );
+}
+
+/**
+ * Checkbox-style flag stored as "1" or empty. Used by fields other than jxw_paid.
+ *
+ * @param mixed $value Raw value.
+ * @return string
+ */
+function jxw_sanitize_flag( $value ) {
+	if ( is_bool( $value ) ) {
+		return $value ? '1' : '';
+	}
+
+	if ( ! is_scalar( $value ) ) {
 		return '';
 	}
 
-	return jxw_normalize_paid_value( $value );
+	$string = trim( (string) $value );
+	if ( '' === $string ) {
+		return '';
+	}
+
+	$falsy = array( '0', 'false', 'no', 'off', 'intet' );
+	if ( in_array( strtolower( $string ), $falsy, true ) ) {
+		return '';
+	}
+
+	return '1';
 }
 
 /**
@@ -539,12 +736,12 @@ function jxw_cvr_to_field_key( $cvr_key ) {
 }
 
 /**
- * Subscription tier options still stored on the legacy paid key.
+ * Subscription labels. jxw_paid stores the index into this list.
  *
  * @return string[]
  */
 function jxw_subscription_tiers() {
-	return array( 'Intet', 'Sølv', 'Guld', 'Platin', 'Anden aftale' );
+	return jxw_paid_options();
 }
 
 /**
@@ -602,28 +799,31 @@ function jxw_render_contact_metabox( $post ) {
 		);
 	}
 
-	if ( in_array( $post->post_type, array( 'butiksside', 'erhvervsside' ), true ) ) {
-		$legacy_paid = jxw_legacy_meta_key( $post->post_type, 'jxw_paid' );
-		$tier        = $legacy_paid ? (string) get_post_meta( $post->ID, $legacy_paid, true ) : '';
-		echo '<tr><td><label for="jxw_subscription">' . esc_html__( 'Abonnent', 'dianalund_txtdomain' ) . '</label><br />';
-		echo '<select name="jxw_subscription" id="jxw_subscription">';
-		foreach ( jxw_subscription_tiers() as $option ) {
+	$block_editor = function_exists( 'use_block_editor_for_post' ) && use_block_editor_for_post( $post );
+	if ( ! $block_editor ) {
+		$index   = (int) jxw_get_field( $post->ID, 'jxw_paid' );
+		$options = jxw_paid_options();
+		echo '<tr><td><label for="jxw_paid">' . esc_html__( 'Annonceabonnement', 'dianalund_txtdomain' ) . '</label><br />';
+		echo '<select name="jxw_paid" id="jxw_paid">';
+		foreach ( $options as $option_index => $option ) {
 			printf(
-				'<option value="%1$s"%2$s>%3$s</option>',
-				esc_attr( $option ),
-				selected( $tier, $option, false ),
+				'<option value="%1$d"%2$s>%3$s</option>',
+				(int) $option_index,
+				selected( $index, (int) $option_index, false ),
 				esc_html( $option )
 			);
 		}
-		echo '</select></td></tr>';
+		echo '</select>';
+		echo '<p class="description">' . esc_html__( 'Indeks 0 er intet abonnement. Listen redigeres under Værktøjer → JXW feltmigrering → Abonnementer.', 'dianalund_txtdomain' ) . '</p>';
+		echo '</td></tr>';
 	}
 
 	echo '</table>';
 }
 
 /**
- * Saves shared contact fields from the metabox. Old mapped keys are not written,
- * except the subscription tier which has no new-key equivalent.
+ * Saves shared contact fields from the metabox. Old mapped keys are not written.
+ * jxw_paid stores the subscription index. The legacy label is synced from that index.
  *
  * @param int     $post_id Post ID.
  * @param WP_Post $post    Post object.
@@ -675,15 +875,10 @@ function jxw_save_shared_meta( $post_id, $post ) {
 		update_post_meta( $post_id, $key, call_user_func( $callback, $posted[ $key ] ) );
 	}
 
-	if ( isset( $posted['jxw_subscription'] ) ) {
-		$tier        = sanitize_text_field( $posted['jxw_subscription'] );
-		$legacy_paid = jxw_legacy_meta_key( $post->post_type, 'jxw_paid' );
-		if ( '' !== $legacy_paid ) {
-			update_post_meta( $post_id, $legacy_paid, $tier );
-		}
-		update_post_meta( $post_id, 'jxw_paid', jxw_normalize_paid_value( $tier ) );
-	} elseif ( isset( $posted['jxw_paid'] ) ) {
+	if ( isset( $posted['jxw_paid'] ) && ! is_array( $posted['jxw_paid'] ) ) {
 		update_post_meta( $post_id, 'jxw_paid', jxw_sanitize_paid( $posted['jxw_paid'] ) );
+	} elseif ( isset( $posted['jxw_subscription'] ) && ! is_array( $posted['jxw_subscription'] ) ) {
+		update_post_meta( $post_id, 'jxw_paid', jxw_paid_index_from_value( sanitize_text_field( $posted['jxw_subscription'] ) ) );
 	}
 
 	if ( 'butiksside' === $post->post_type ) {
@@ -691,3 +886,92 @@ function jxw_save_shared_meta( $post_id, $post ) {
 	}
 }
 add_action( 'save_post', 'jxw_save_shared_meta', 20, 2 );
+
+/**
+ * Copies the chosen subscription label onto the legacy paid key.
+ *
+ * Templates and list sorting still read that label. Migration sets
+ * jxw_skip_paid_legacy_sync so a copy never rewrites the old key.
+ *
+ * @param int    $meta_id    Meta row ID.
+ * @param int    $post_id    Post ID.
+ * @param string $meta_key   Meta key.
+ * @param mixed  $meta_value Stored index.
+ * @return void
+ */
+function jxw_sync_legacy_paid_label( $meta_id, $post_id, $meta_key, $meta_value ) {
+	unset( $meta_id );
+
+	if ( 'jxw_paid' !== $meta_key || ! empty( $GLOBALS['jxw_skip_paid_legacy_sync'] ) ) {
+		return;
+	}
+
+	if ( ! is_scalar( $meta_value ) ) {
+		return;
+	}
+
+	$post_type = get_post_type( (int) $post_id );
+	if ( ! is_string( $post_type ) || ! jxw_is_supported_post_type( $post_type ) ) {
+		return;
+	}
+
+	$legacy = jxw_legacy_meta_key( $post_type, 'jxw_paid' );
+	if ( '' === $legacy ) {
+		return;
+	}
+
+	$index   = jxw_paid_index_from_value( $meta_value );
+	$options = jxw_paid_options();
+	$label   = isset( $options[ $index ] ) ? $options[ $index ] : '';
+	$current = get_post_meta( (int) $post_id, $legacy, true );
+	if ( (string) $current === $label ) {
+		return;
+	}
+
+	update_post_meta( (int) $post_id, $legacy, $label );
+}
+add_action( 'added_post_meta', 'jxw_sync_legacy_paid_label', 10, 4 );
+add_action( 'updated_post_meta', 'jxw_sync_legacy_paid_label', 10, 4 );
+
+/**
+ * Sidebar dropdown in the block editor. Classic editor keeps the metabox select.
+ *
+ * @return void
+ */
+function jxw_enqueue_paid_editor_assets() {
+	if ( ! function_exists( 'get_current_screen' ) ) {
+		return;
+	}
+
+	$screen = get_current_screen();
+	if ( ! $screen || ! jxw_is_supported_post_type( $screen->post_type ) ) {
+		return;
+	}
+
+	$edited  = get_post();
+	$post_id = ( $edited instanceof WP_Post ) ? (int) $edited->ID : 0;
+	if ( ! $post_id && isset( $_GET['post'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$post_id = absint( wp_unslash( $_GET['post'] ) );
+	}
+
+	wp_enqueue_script(
+		'jxw-paid-editor',
+		plugins_url( '../js/jxw-paid-editor.js', __FILE__ ),
+		array( 'wp-plugins', 'wp-editor', 'wp-edit-post', 'wp-element', 'wp-components', 'wp-data' ),
+		JXW_FIELDS_VERSION,
+		true
+	);
+	wp_localize_script(
+		'jxw-paid-editor',
+		'jxwPaidEditor',
+		array(
+			'options'       => jxw_paid_options(),
+			'postTypes'     => jxw_supported_post_types(),
+			'resolvedIndex' => $post_id ? (int) jxw_get_field( $post_id, 'jxw_paid' ) : 0,
+			'title'         => __( 'Annonceabonnement', 'dianalund_txtdomain' ),
+			'label'         => __( 'Annonceabonnement', 'dianalund_txtdomain' ),
+			'help'          => __( 'Indeks 0 er intet abonnement. Listen redigeres under Værktøjer → JXW feltmigrering → Abonnementer.', 'dianalund_txtdomain' ),
+		)
+	);
+}
+add_action( 'enqueue_block_editor_assets', 'jxw_enqueue_paid_editor_assets' );
